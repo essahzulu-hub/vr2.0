@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Visualr Students",
+    "slug": "visualr-students",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "platforms": ["ios", "android", "web"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.visualr.students"
+    },
+    "android": {
+      "package": "com.visualr.students"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
