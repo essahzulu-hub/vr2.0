@@ -412,7 +412,12 @@ export default function App() {
       .eq('id', user.id)
       .single();
 
-    if (profileError) throw profileError;
+    if (profileError) {
+      if (profileError.code === 'PGRST116') {
+        throw new Error('Your login works, but this account has no student profile yet. Ask your school to check your student profile.');
+      }
+      throw profileError;
+    }
     if (profile.role !== 'student') {
       throw new Error('This account is not a student account.');
     }
@@ -563,7 +568,6 @@ export default function App() {
       setLoginEmail(trimmedEmail);
       setRegName('');
       setRegEmail('');
-      setRegPassword('');
       setError('');
 
       if (data.session?.user) {
@@ -594,6 +598,40 @@ export default function App() {
       setNotice(`A new confirmation link was sent to ${pendingEmail}.`);
     } catch (resendError) {
       setError(resendError.message || 'Could not resend the confirmation email.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function verifyAccount() {
+    const email = pendingEmail.trim();
+    if (!email) return setError('Enter your email address and create your account first.');
+    setAuthBusy(true);
+    try {
+      const supabase = getSupabaseClient();
+      if (regPassword) {
+        const { data, error: verifyError } = await supabase.auth.signInWithPassword({
+          email,
+          password: regPassword,
+        });
+        if (verifyError) throw verifyError;
+        if (!data.user) throw new Error('Supabase did not return a signed-in user.');
+        setRegPassword('');
+        setError('');
+        await loadSignedInUser(data.user);
+        setNotice('');
+      } else {
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!sessionData.session?.user) {
+          throw new Error(`Open the confirmation link sent to ${email} first. Then tap this button again.`);
+        }
+        setError('');
+        await loadSignedInUser(sessionData.session.user);
+        setNotice('');
+      }
+    } catch (verifyError) {
+      setError(verifyError.message || 'Could not verify your email yet.');
     } finally {
       setAuthBusy(false);
     }
@@ -790,7 +828,7 @@ export default function App() {
                   </Text>
                   <PrimaryButton label="Sign in" onPress={() => go('login')} />
                   <PrimaryButton label="Create an account" ghost onPress={() => go('register')} />
-                  <Text style={styles.fineprint}>Account and email verification are local previews; no email is sent.</Text>
+                  <Text style={styles.fineprint}>We email you a confirmation link when you create an account.</Text>
                 </View>
 
                 <View pointerEvents="none" style={styles.orbA} />
@@ -805,7 +843,7 @@ export default function App() {
                   <View style={styles.headerSpacer} />
                 </ScreenHeader>
                 <Text style={styles.formIntro}>
-                  Sign in with the school email and password for the account saved on this device.
+                  Sign in with the school email and password for your student account.
                 </Text>
                 <Field label="School email">
                   <TextInput
@@ -846,8 +884,7 @@ export default function App() {
                 <View style={styles.note}>
                   <Text style={styles.noteMark}>i</Text>
                   <Text style={styles.noteText}>
-                    This is a local preview. No server checks these details. If no account is saved on this device,
-                    create an account first.
+                    If you do not have an account yet, create one first and confirm your email address.
                   </Text>
                 </View>
               </ScrollView>
@@ -900,7 +937,11 @@ export default function App() {
                   </Text>
                 </View>
                 {error ? <Text style={styles.formError}>{error}</Text> : null}
-                <PrimaryButton label="Create my account" onPress={registerAccount} />
+                <PrimaryButton
+                  label={authBusy ? 'Creating account...' : 'Create my account'}
+                  disabled={authBusy}
+                  onPress={registerAccount}
+                />
                 <Text style={styles.fineprint}>You can apply for your student ID after signing in.</Text>
               </ScrollView>
             )}
@@ -911,25 +952,19 @@ export default function App() {
                   <View style={styles.headerSpacer} />
                 </ScreenHeader>
                 <Text style={styles.formIntro}>
-                  A real app emails a short-lived code. Email delivery is not connected here, so use the local preview
-                  code below.
+                  {pendingEmail
+                    ? `We sent a confirmation link to ${pendingEmail}. Open the link in your email, then tap the button below.`
+                    : 'We sent a confirmation link to your email. Open the link in your email, then tap the button below.'}
                 </Text>
-                <View style={styles.correctionBox}>
-                  <Text style={styles.correctionLabel}>Local preview code</Text>
-                  <Text style={styles.previewCode}>{verificationCode}</Text>
-                </View>
-                <Field label="Verification code">
-                  <TextInput
-                    value={verificationInput}
-                    onChangeText={setVerificationInput}
-                    keyboardType="number-pad"
-                    style={styles.input}
-                  />
-                </Field>
+                {notice ? <Text style={styles.noteText}>{notice}</Text> : null}
                 {error ? <Text style={styles.formError}>{error}</Text> : null}
-                <PrimaryButton label="Verify and continue" onPress={verifyAccount} />
-                <Pressable onPress={resendVerificationCode} style={styles.linkButton}>
-                  <Text style={styles.linkButtonText}>Resend preview code</Text>
+                <PrimaryButton
+                  label={authBusy ? 'Checking...' : 'I confirmed my email'}
+                  disabled={authBusy}
+                  onPress={verifyAccount}
+                />
+                <Pressable onPress={resendVerificationEmail} disabled={authBusy} style={styles.linkButton}>
+                  <Text style={styles.linkButtonText}>Resend confirmation email</Text>
                 </Pressable>
               </ScrollView>
             )}
