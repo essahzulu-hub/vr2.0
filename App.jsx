@@ -20,11 +20,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import * as Clipboard from 'expo-clipboard';
 import QRCode from 'react-native-qrcode-svg';
+import { decode } from 'base64-arraybuffer';
+import { getSupabaseClient } from './supabase';
 
 const yearsOfStudy = ['Grade 5', 'Grade 6', 'Grade 7', 'Grade 8'];
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const STORAGE_KEY = 'visualr.student.state.v2';
-const ACCOUNT_KEY = 'visualr.student.account.v1';
+const PREFERENCES_KEY = 'visualr.student.preferences.v1';
+const PHOTO_BUCKET = 'student-id-photos';
 const dayKeys = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -144,29 +146,25 @@ function randomCode(length) {
   return out;
 }
 
-function randomDigits(length) {
-  let out = '';
-  for (let i = 0; i < length; i += 1) out += String(Math.floor(Math.random() * 10));
-  return out;
-}
-
-// Local preview only. This small hash keeps the password out of plain text on
-// this device, but it is not real password security and no server checks it.
-function hashPassword(value) {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(h2 >>> 0).toString(16)}-${(h1 >>> 0).toString(16)}`;
-}
-
 function initials(name = '') {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase();
+}
+
+function mapApplication(row, photo = '') {
+  if (!row) return null;
+  return {
+    id: row.id,
+    applicationNo: `IDA-${row.id.slice(0, 8).toUpperCase()}`,
+    name: row.full_name,
+    yearOfStudy: row.year_of_study,
+    photo,
+    status: row.status,
+    corrections: row.corrections || '',
+    submittedAt: row.submitted_at,
+    reviewedAt: row.reviewed_at,
+    studentNo: row.student_number,
+    qrValue: row.qr_value || null,
+  };
 }
 
 function minutesOf(time) {
@@ -383,15 +381,14 @@ export default function App() {
   const [view, setView] = useState('week');
   const [welcomeScreen, setWelcomeScreen] = useState('welcome');
 
-  const [localAccount, setLocalAccount] = useState(null);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
-  const [pendingAccount, setPendingAccount] = useState(null);
-  const [verificationCode, setVerificationCode] = useState('');
-  const [verificationInput, setVerificationInput] = useState('');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [applicationBusy, setApplicationBusy] = useState(false);
 
   const [applyName, setApplyName] = useState('');
   const [applyYear, setApplyYear] = useState(yearsOfStudy[0]);
@@ -407,71 +404,98 @@ export default function App() {
   const [updateFilter, setUpdateFilter] = useState('All');
   const scrollRef = useRef(null);
 
+  async function loadSignedInUser(user) {
+    const supabase = getSupabaseClient();
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('id, full_name, role')
+      .eq('id', user.id)
+      .single();
+
+    if (profileError) throw profileError;
+    if (profile.role !== 'student') {
+      throw new Error('This account is not a student account.');
+    }
+
+    const { data: row, error: applicationError } = await supabase
+      .from('id_applications')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('submitted_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (applicationError) throw applicationError;
+
+    let photo = '';
+    if (row?.photo_path) {
+      const { data: photoData, error: photoError } = await supabase.storage
+        .from(PHOTO_BUCKET)
+        .createSignedUrl(row.photo_path, 60 * 60);
+      if (photoError) throw photoError;
+      photo = photoData.signedUrl;
+    }
+
+    const savedPreferences = await AsyncStorage.getItem(`${PREFERENCES_KEY}:${user.id}`);
+    const preferences = savedPreferences ? JSON.parse(savedPreferences) : {};
+
+    setAccount({
+      id: user.id,
+      name: profile.full_name,
+      email: user.email || '',
+      status: 'active',
+      createdAt: user.created_at,
+    });
+    setApplication(mapApplication(row, photo));
+    setRemindersOn(preferences.reminders !== false);
+    setReadUpdates(Array.isArray(preferences.readUpdates) ? preferences.readUpdates : ['u3']);
+    setScreen('home');
+    setWelcomeScreen('welcome');
+    setLoginEmail(user.email || '');
+    setError('');
+  }
+
   useEffect(() => {
-    let cancelled = false;
-    Promise.all([AsyncStorage.getItem(STORAGE_KEY), AsyncStorage.getItem(ACCOUNT_KEY)])
-      .then(([rawSession, rawAccount]) => {
-        if (cancelled) return;
-        if (rawAccount) {
-          try {
-            const saved = JSON.parse(rawAccount);
-            if (saved?.email) {
-              setLocalAccount(saved);
-              setLoginEmail(saved.email);
-            }
-          } catch {}
-        }
-        if (!rawSession) return;
-        const parsed = JSON.parse(rawSession);
-        if (!parsed?.account?.name) return;
-        if (parsed.application?.status === 'approved' && parsed.application.approvedBySchool !== true) {
-          parsed.application = { ...parsed.application, status: 'pending', reviewedAt: null, studentNo: null, qrValue: null };
-        }
-        setAccount(parsed.account);
-        setApplication(parsed.application || null);
-        setRemindersOn(parsed.reminders !== false);
-        setReadUpdates(Array.isArray(parsed.readUpdates) ? parsed.readUpdates : ['u3']);
-        setScreen('home');
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setReady(true);
-      });
+    let active = true;
+    let subscription;
+
+    async function initialize() {
+      try {
+        const supabase = getSupabaseClient();
+        const { data: authData, error: authError } = await supabase.auth.getSession();
+        if (authError) throw authError;
+        if (authData.session?.user) await loadSignedInUser(authData.session.user);
+
+        const authSubscription = supabase.auth.onAuthStateChange((event) => {
+          if (event === 'SIGNED_OUT' && active) {
+            setAccount(null);
+            setApplication(null);
+            setScreen('welcome');
+            setWelcomeScreen('welcome');
+          }
+        });
+        subscription = authSubscription.data.subscription;
+      } catch (loadError) {
+        if (active) setError(loadError.message || 'Could not connect to Supabase.');
+      } finally {
+        if (active) setReady(true);
+      }
+    }
+
+    initialize();
     return () => {
-      cancelled = true;
+      active = false;
+      subscription?.unsubscribe();
     };
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
-    if (!account) {
-      AsyncStorage.removeItem(STORAGE_KEY).catch(() => {});
-      return;
-    }
+    if (!ready || !account) return;
     AsyncStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ account, application, reminders: remindersOn, readUpdates }),
-    ).catch(() => {});
-  }, [ready, account, application, remindersOn, readUpdates]);
-
-  useEffect(() => {
-    if (!ready || !account || !localAccount) return;
-    if (
-      localAccount.application === application &&
-      localAccount.reminders === remindersOn &&
-      JSON.stringify(localAccount.readUpdates) === JSON.stringify(readUpdates)
-    ) {
-      return;
-    }
-    setLocalAccount((current) =>
-      current ? { ...current, application, reminders: remindersOn, readUpdates } : current,
-    );
-  }, [ready, account, application, remindersOn, readUpdates, localAccount]);
-
-  useEffect(() => {
-    if (!ready || !localAccount) return;
-    AsyncStorage.setItem(ACCOUNT_KEY, JSON.stringify(localAccount)).catch(() => {});
-  }, [ready, localAccount]);
+      `${PREFERENCES_KEY}:${account.id}`,
+      JSON.stringify({ reminders: remindersOn, readUpdates }),
+    ).catch((storageError) => setError(storageError.message || 'Could not save your preferences.'));
+  }, [ready, account, remindersOn, readUpdates]);
 
   const nextClass = useMemo(() => getNextClass(), []);
   const todayKey = weekdayNames[new Date().getDay()];
@@ -494,8 +518,8 @@ export default function App() {
         : 'Valid this term';
 
   function go(nextScreen) {
-    if (nextScreen === 'login' && !loginEmail && localAccount?.email) {
-      setLoginEmail(localAccount.email);
+    if (nextScreen === 'login' && !loginEmail && account?.email) {
+      setLoginEmail(account.email);
     }
     setScreen(nextScreen);
     setWelcomeScreen(nextScreen);
@@ -519,105 +543,105 @@ export default function App() {
     setReadUpdates(updates.map((update) => update.id));
   }
 
-  function registerAccount() {
+  async function registerAccount() {
     const trimmedName = regName.trim();
     const trimmedEmail = regEmail.trim();
-    if (localAccount) {
-      return setError('This device already has a student account. Go back and sign in with it instead.');
-    }
     if (!trimmedName) return setError('Enter your full name.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) return setError('Enter a valid school email address.');
     if (regPassword.length < 8) return setError('Use a password with at least 8 characters.');
 
-    setPendingAccount({
-      id: `ACC-${randomCode(6)}`,
-      name: trimmedName,
-      email: trimmedEmail,
-      createdAt: new Date().toISOString(),
-    });
-    setVerificationCode(randomDigits(6));
-    setVerificationInput('');
-    setScreen('verify');
-    setWelcomeScreen('verify');
-    setError('');
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }
+    setAuthBusy(true);
+    try {
+      const { data, error: signUpError } = await getSupabaseClient().auth.signUp({
+        email: trimmedEmail,
+        password: regPassword,
+        options: { data: { full_name: trimmedName } },
+      });
+      if (signUpError) throw signUpError;
 
-  function verifyAccount() {
-    if (!pendingAccount || verificationInput !== verificationCode) {
-      return setError('That verification code is incorrect. Check the preview code and try again.');
+      setPendingEmail(trimmedEmail);
+      setLoginEmail(trimmedEmail);
+      setRegName('');
+      setRegEmail('');
+      setRegPassword('');
+      setError('');
+
+      if (data.session?.user) {
+        await loadSignedInUser(data.session.user);
+      } else {
+        setScreen('verify');
+        setWelcomeScreen('verify');
+        setNotice(`Check ${trimmedEmail} for the confirmation link.`);
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }
+    } catch (signUpError) {
+      setError(signUpError.message || 'Could not create your account.');
+    } finally {
+      setAuthBusy(false);
     }
-    const activeAccount = { ...pendingAccount, status: 'active' };
-    setAccount(activeAccount);
-    setLocalAccount({ ...activeAccount, passwordHash: hashPassword(regPassword) });
-    setLoginEmail(pendingAccount.email);
-    setPendingAccount(null);
-    setRegName('');
-    setRegEmail('');
-    setRegPassword('');
-    setVerificationCode('');
-    setScreen('home');
-    setError('');
-    setNotice('Email verified in this local preview.');
   }
 
-  function resendVerificationCode() {
-    setVerificationCode(randomDigits(6));
-    setVerificationInput('');
-    setError('');
+  async function resendVerificationEmail() {
+    if (!pendingEmail) return setError('Enter your email address and create your account first.');
+    setAuthBusy(true);
+    try {
+      const { error: resendError } = await getSupabaseClient().auth.resend({
+        type: 'signup',
+        email: pendingEmail,
+      });
+      if (resendError) throw resendError;
+      setError('');
+      setNotice(`A new confirmation link was sent to ${pendingEmail}.`);
+    } catch (resendError) {
+      setError(resendError.message || 'Could not resend the confirmation email.');
+    } finally {
+      setAuthBusy(false);
+    }
   }
 
-  function signIn() {
+  async function signIn() {
     const trimmedEmail = loginEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       return setError('Enter a valid school email address.');
     }
     if (!loginPassword) return setError('Enter your password.');
-    if (!localAccount) {
-      return setError('No student account is saved on this device yet. Create an account first.');
+    setAuthBusy(true);
+    try {
+      const { data, error: signInError } = await getSupabaseClient().auth.signInWithPassword({
+        email: trimmedEmail,
+        password: loginPassword,
+      });
+      if (signInError) throw signInError;
+      if (!data.user) throw new Error('Supabase did not return a signed-in user.');
+      await loadSignedInUser(data.user);
+      setLoginPassword('');
+      setNotice('');
+    } catch (signInError) {
+      setError(signInError.message || 'Could not sign in.');
+    } finally {
+      setAuthBusy(false);
     }
-    if (trimmedEmail.toLowerCase() !== String(localAccount.email).toLowerCase()) {
-      return setError('That email does not match the account saved on this device.');
-    }
-    if (!localAccount.passwordHash) {
-      return setError('Create the account again to set a password for sign-in.');
-    }
-    if (hashPassword(loginPassword) !== localAccount.passwordHash) {
-      return setError('Incorrect password. Try again.');
-    }
-    setAccount({
-      id: localAccount.id,
-      name: localAccount.name,
-      email: localAccount.email,
-      status: 'active',
-      createdAt: localAccount.createdAt,
-    });
-    setApplication(localAccount.application || null);
-    setRemindersOn(localAccount.reminders !== false);
-    setReadUpdates(Array.isArray(localAccount.readUpdates) ? localAccount.readUpdates : ['u3']);
-    setLoginPassword('');
-    setScreen('home');
-    setWelcomeScreen('welcome');
-    setError('');
-    setNotice('');
   }
 
-  function signOut() {
-    setAccount(null);
-    setApplication(null);
-    setPendingAccount(null);
-    setVerificationCode('');
-    setScreen('welcome');
-    setWelcomeScreen('welcome');
-    setLoginEmail(localAccount?.email || '');
-    setLoginPassword('');
-    setRegName('');
-    setRegEmail('');
-    setRegPassword('');
-    setApplyName('');
-    setApplyPhoto('');
-    setNotice('');
-    setError('');
+  async function signOut() {
+    setAuthBusy(true);
+    try {
+      const { error: signOutError } = await getSupabaseClient().auth.signOut();
+      if (signOutError) throw signOutError;
+      setAccount(null);
+      setApplication(null);
+      setScreen('welcome');
+      setWelcomeScreen('welcome');
+      setLoginPassword('');
+      setRegPassword('');
+      setApplyPhoto('');
+      setNotice('');
+      setError('');
+    } catch (signOutError) {
+      setError(signOutError.message || 'Could not sign out.');
+    } finally {
+      setAuthBusy(false);
+    }
   }
 
   function startApplication() {
@@ -649,55 +673,62 @@ export default function App() {
     setError('');
   }
 
-  function submitApplication() {
+  async function submitApplication() {
     const trimmedName = applyName.trim();
     if (!trimmedName) return setError('Enter the full name for your student ID.');
     const studentNo = applyStudentNo.trim().toUpperCase();
     if (!/^ST-\d{4}$/.test(studentNo)) return setError('Enter your student number in ST-#### format, for example ST-2041.');
     if (!applyPhoto) return setError('Add a photo for your student ID.');
 
-    setApplication({
-      applicationNo: application?.applicationNo || `IDA-${randomDigits(4)}`,
-      name: trimmedName,
-      yearOfStudy: applyYear,
-      photo: applyPhoto,
-      status: 'pending',
-      corrections: '',
-      submittedAt: new Date().toISOString(),
-      reviewedAt: null,
-      studentNo,
-      qrValue: null,
-    });
-    setScreen('id');
-    setError('');
-    setNotice('Application submitted. The school office will review it.');
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }
+    const photoMatch = /^data:(image\/(?:jpeg|png));base64,([\s\S]+)$/.exec(applyPhoto);
+    if (!photoMatch) {
+      return setError('Could not read the selected photo. Please choose a JPG or PNG image again.');
+    }
 
-  function previewApprovedId() {
-    if (!application) return;
-    setApplication({
-      ...application,
-      status: 'approved',
-      approvedBySchool: true,
-      reviewedAt: new Date().toISOString(),
-      qrValue: `VC-${randomCode(10)}`,
-    });
-    setError('');
-    setNotice('Demo preview: this is the ID the school office would send back after approving your application.');
-  }
+    setApplicationBusy(true);
+    let uploadedPath = null;
+    const supabase = getSupabaseClient();
+    const storage = supabase.storage.from(PHOTO_BUCKET);
+    try {
+      const extension = photoMatch[1] === 'image/png' ? 'png' : 'jpg';
+      uploadedPath = `${account.id}/${Date.now()}-${randomCode(8)}.${extension}`;
+      const { error: uploadError } = await storage.upload(uploadedPath, decode(photoMatch[2]), {
+        contentType: photoMatch[1],
+        upsert: false,
+      });
+      if (uploadError) throw uploadError;
 
-  function returnToPending() {
-    if (!application) return;
-    setApplication({
-      ...application,
-      status: 'pending',
-      approvedBySchool: false,
-      reviewedAt: null,
-      qrValue: null,
-    });
-    setError('');
-    setNotice('Back to pending review in this demo.');
+      const { data: row, error: insertError } = await supabase
+        .from('id_applications')
+        .insert({
+          user_id: account.id,
+          full_name: trimmedName,
+          student_number: studentNo,
+          year_of_study: applyYear,
+          photo_path: uploadedPath,
+        })
+        .select('*')
+        .single();
+
+      if (insertError) {
+        const { error: cleanupError } = await storage.remove([uploadedPath]);
+        if (cleanupError) {
+          throw new Error(`${insertError.message} The uploaded photo could not be removed: ${cleanupError.message}`);
+        }
+        throw insertError;
+      }
+
+      const { data: photoData, error: photoError } = await storage.createSignedUrl(uploadedPath, 60 * 60);
+      setApplication(mapApplication(row, photoError ? applyPhoto : photoData.signedUrl));
+      setScreen('id');
+      setNotice('Application submitted. The school office will review it.');
+      setError(photoError?.message || '');
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    } catch (submitError) {
+      setError(submitError.message || 'Could not submit your ID application.');
+    } finally {
+      setApplicationBusy(false);
+    }
   }
 
   async function copyStudentId(id) {
@@ -718,40 +749,6 @@ export default function App() {
     } catch {
       setError('Could not open the share sheet.');
     }
-  }
-
-  function resetAccount() {
-    const removeAccount = () => {
-      setAccount(null);
-      setApplication(null);
-      setLocalAccount(null);
-      setPendingAccount(null);
-      setVerificationCode('');
-      setScreen('welcome');
-      setWelcomeScreen('welcome');
-      setLoginEmail('');
-      setLoginPassword('');
-      setRegName('');
-      setRegEmail('');
-      setRegPassword('');
-      setApplyName('');
-      setApplyPhoto('');
-      setNotice('');
-      setError('');
-      AsyncStorage.removeItem(ACCOUNT_KEY).catch(() => {});
-    };
-    if (Platform.OS === 'web') {
-      if (window.confirm('Remove this account and student ID application from this device?')) removeAccount();
-      return;
-    }
-    Alert.alert(
-      'Remove account',
-      'Remove this account and student ID application from this device?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Remove', style: 'destructive', onPress: removeAccount },
-      ],
-    );
   }
 
   function showToday() {
