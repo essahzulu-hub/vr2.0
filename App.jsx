@@ -381,12 +381,7 @@ export default function App() {
   const [view, setView] = useState('week');
   const [welcomeScreen, setWelcomeScreen] = useState('welcome');
 
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [pendingEmail, setPendingEmail] = useState('');
+  const [nickname, setNickname] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [applicationBusy, setApplicationBusy] = useState(false);
 
@@ -456,7 +451,6 @@ export default function App() {
     setReadUpdates(Array.isArray(preferences.readUpdates) ? preferences.readUpdates : ['u3']);
     setScreen('home');
     setWelcomeScreen('welcome');
-    setLoginEmail(user.email || '');
     setError('');
   }
 
@@ -523,9 +517,6 @@ export default function App() {
         : 'Valid this term';
 
   function go(nextScreen) {
-    if (nextScreen === 'login' && !loginEmail && account?.email) {
-      setLoginEmail(account.email);
-    }
     setScreen(nextScreen);
     setWelcomeScreen(nextScreen);
     setError('');
@@ -548,114 +539,46 @@ export default function App() {
     setReadUpdates(updates.map((update) => update.id));
   }
 
-  async function registerAccount() {
-    const trimmedName = regName.trim();
-    const trimmedEmail = regEmail.trim();
-    if (!trimmedName) return setError('Enter your full name.');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) return setError('Enter a valid school email address.');
-    if (regPassword.length < 8) return setError('Use a password with at least 8 characters.');
+  async function continueWithNickname() {
+    const trimmedNickname = nickname.trim();
+    if (trimmedNickname.length < 2) return setError('Enter a nickname with at least 2 characters.');
+    if (trimmedNickname.length > 24) return setError('Use a nickname with 24 characters or less.');
 
-    setAuthBusy(true);
-    try {
-      const { data, error: signUpError } = await getSupabaseClient().auth.signUp({
-        email: trimmedEmail,
-        password: regPassword,
-        options: { data: { full_name: trimmedName } },
-      });
-      if (signUpError) throw signUpError;
-
-      setPendingEmail(trimmedEmail);
-      setLoginEmail(trimmedEmail);
-      setRegName('');
-      setRegEmail('');
-      setError('');
-
-      if (data.session?.user) {
-        await loadSignedInUser(data.session.user);
-      } else {
-        setScreen('verify');
-        setWelcomeScreen('verify');
-        setNotice(`Check ${trimmedEmail} for the confirmation link.`);
-        scrollRef.current?.scrollTo({ y: 0, animated: false });
-      }
-    } catch (signUpError) {
-      setError(signUpError.message || 'Could not create your account.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function resendVerificationEmail() {
-    if (!pendingEmail) return setError('Enter your email address and create your account first.');
-    setAuthBusy(true);
-    try {
-      const { error: resendError } = await getSupabaseClient().auth.resend({
-        type: 'signup',
-        email: pendingEmail,
-      });
-      if (resendError) throw resendError;
-      setError('');
-      setNotice(`A new confirmation link was sent to ${pendingEmail}.`);
-    } catch (resendError) {
-      setError(resendError.message || 'Could not resend the confirmation email.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function verifyAccount() {
-    const email = pendingEmail.trim();
-    if (!email) return setError('Enter your email address and create your account first.');
     setAuthBusy(true);
     try {
       const supabase = getSupabaseClient();
-      if (regPassword) {
-        const { data, error: verifyError } = await supabase.auth.signInWithPassword({
-          email,
-          password: regPassword,
-        });
-        if (verifyError) throw verifyError;
-        if (!data.user) throw new Error('Supabase did not return a signed-in user.');
-        setRegPassword('');
-        setError('');
-        await loadSignedInUser(data.user);
-        setNotice('');
-      } else {
-        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!sessionData.session?.user) {
-          throw new Error(`Open the confirmation link sent to ${email} first. Then tap this button again.`);
-        }
-        setError('');
-        await loadSignedInUser(sessionData.session.user);
-        setNotice('');
-      }
-    } catch (verifyError) {
-      setError(verifyError.message || 'Could not verify your email yet.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function signIn() {
-    const trimmedEmail = loginEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      return setError('Enter a valid school email address.');
-    }
-    if (!loginPassword) return setError('Enter your password.');
-    setAuthBusy(true);
-    try {
-      const { data, error: signInError } = await getSupabaseClient().auth.signInWithPassword({
-        email: trimmedEmail,
-        password: loginPassword,
+      const { data: authData, error: authError } = await supabase.auth.signInAnonymously({
+        options: { data: { full_name: trimmedNickname } },
       });
-      if (signInError) throw signInError;
-      if (!data.user) throw new Error('Supabase did not return a signed-in user.');
-      await loadSignedInUser(data.user);
-      setLoginPassword('');
+      if (authError) {
+        if (authError.code === 'anonymous_provider_disabled') {
+          throw new Error('Nickname sign-in is not enabled in Supabase yet. Turn on Anonymous sign-ins in Authentication settings.');
+        }
+        throw authError;
+      }
+      const user = authData.user || authData.session?.user;
+      if (!user) throw new Error('Supabase did not return a user.');
+
+      const { data: profile, error: profileError } = await supabase
+        .from('profiles')
+        .select('id, full_name, role')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (profileError) throw profileError;
+
+      if (!profile) {
+        const { error: insertError } = await supabase
+          .from('profiles')
+          .insert({ id: user.id, full_name: trimmedNickname, role: 'student' });
+        if (insertError) throw insertError;
+      }
+
+      setNickname('');
+      setError('');
+      await loadSignedInUser(user);
       setNotice('');
-    } catch (signInError) {
-      setError(signInError.message || 'Could not sign in.');
+    } catch (nicknameError) {
+      setError(nicknameError.message || 'Could not continue with that nickname.');
     } finally {
       setAuthBusy(false);
     }
@@ -670,8 +593,7 @@ export default function App() {
       setApplication(null);
       setScreen('welcome');
       setWelcomeScreen('welcome');
-      setLoginPassword('');
-      setRegPassword('');
+      setNickname('');
       setApplyPhoto('');
       setNotice('');
       setError('');
@@ -823,12 +745,30 @@ export default function App() {
                   <Text style={styles.tag}>YOUR SCHOOL DAY, IN YOUR POCKET</Text>
                   <Text style={styles.welcomeTitle}>Join us for an exciting learning adventure.</Text>
                   <Text style={styles.welcomeBody}>
-                    Sign in to see your timetable, class reminders and school updates. Apply for your student ID
+                    Pick a nickname to see your timetable, class reminders and school updates. Apply for your student ID
                     whenever you are ready.
                   </Text>
-                  <PrimaryButton label="Sign in" onPress={() => go('login')} />
-                  <PrimaryButton label="Create an account" ghost onPress={() => go('register')} />
-                  <Text style={styles.fineprint}>We email you a confirmation link when you create an account.</Text>
+                  <Field label="Nickname">
+                    <TextInput
+                      value={nickname}
+                      onChangeText={(value) => {
+                        setNickname(value);
+                        if (error) setError('');
+                      }}
+                      placeholder="e.g. amara_j"
+                      placeholderTextColor={C.muted}
+                      autoCapitalize="none"
+                      maxLength={24}
+                      style={styles.input}
+                    />
+                  </Field>
+                  {error ? <Text style={styles.formError}>{error}</Text> : null}
+                  <PrimaryButton
+                    label={authBusy ? 'Loading...' : 'Continue'}
+                    disabled={authBusy}
+                    onPress={continueWithNickname}
+                  />
+                  <Text style={styles.fineprint}>No email or password needed. You stay signed in on this device.</Text>
                 </View>
 
                 <View pointerEvents="none" style={styles.orbA} />
@@ -837,137 +777,6 @@ export default function App() {
               </ScrollView>
             )}
 
-            {welcomeScreen === 'login' && (
-              <ScrollView ref={scrollRef} contentContainerStyle={styles.screenContent} keyboardShouldPersistTaps="handled">
-                <ScreenHeader eyebrow="STUDENT SIGN IN" title="Welcome back" onBack={() => go('welcome')}>
-                  <View style={styles.headerSpacer} />
-                </ScreenHeader>
-                <Text style={styles.formIntro}>
-                  Sign in with the school email and password for your student account.
-                </Text>
-                <Field label="School email">
-                  <TextInput
-                    value={loginEmail}
-                    onChangeText={(value) => {
-                      setLoginEmail(value);
-                      if (error) setError('');
-                    }}
-                    placeholder="you@school.edu"
-                    placeholderTextColor={C.muted}
-                    autoCapitalize="none"
-                    keyboardType="email-address"
-                    autoComplete="email"
-                    style={styles.input}
-                  />
-                </Field>
-                <Field label="Password">
-                  <TextInput
-                    value={loginPassword}
-                    onChangeText={(value) => {
-                      setLoginPassword(value);
-                      if (error) setError('');
-                    }}
-                    placeholder="At least 8 characters"
-                    placeholderTextColor={C.muted}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoComplete="current-password"
-                    onSubmitEditing={signIn}
-                    style={styles.input}
-                  />
-                </Field>
-                {error ? <Text style={styles.formError}>{error}</Text> : null}
-                <PrimaryButton label="Sign in" onPress={signIn} />
-                <Pressable onPress={() => go('register')} style={styles.linkButton}>
-                  <Text style={styles.linkButtonText}>New student? Create an account</Text>
-                </Pressable>
-                <View style={styles.note}>
-                  <Text style={styles.noteMark}>i</Text>
-                  <Text style={styles.noteText}>
-                    If you do not have an account yet, create one first and confirm your email address.
-                  </Text>
-                </View>
-              </ScrollView>
-            )}
-
-            {welcomeScreen === 'register' && (
-              <ScrollView ref={scrollRef} contentContainerStyle={styles.screenContent} keyboardShouldPersistTaps="handled">
-                <ScreenHeader eyebrow="STUDENT ACCOUNT" title="Create your account" onBack={() => go('welcome')}>
-                  <View style={styles.headerSpacer} />
-                </ScreenHeader>
-                <Text style={styles.formIntro}>
-                  Create your account first. Your student ID is a separate application you start from the ID tab.
-                </Text>
-                <Field label="Full name">
-                  <TextInput
-                    value={regName}
-                    onChangeText={setRegName}
-                    placeholder="e.g. Amara Johnson"
-                    placeholderTextColor={C.muted}
-                    autoComplete="name"
-                    style={styles.input}
-                  />
-                </Field>
-                <Field label="School email">
-                  <TextInput
-                    value={regEmail}
-                    onChangeText={setRegEmail}
-                    placeholder="you@school.edu"
-                    placeholderTextColor={C.muted}
-                    autoCapitalize="none"
-                    keyboardType="email-address"
-                    autoComplete="email"
-                    style={styles.input}
-                  />
-                </Field>
-                <Field label="Password">
-                  <TextInput
-                    value={regPassword}
-                    onChangeText={setRegPassword}
-                    secureTextEntry
-                    autoComplete="new-password"
-                    style={styles.input}
-                  />
-                </Field>
-                <View style={styles.note}>
-                  <Text style={styles.noteMark}>i</Text>
-                  <Text style={styles.noteText}>
-                    Creating an account does not create a student record, student number, or ID. Those are handled by
-                    the school.
-                  </Text>
-                </View>
-                {error ? <Text style={styles.formError}>{error}</Text> : null}
-                <PrimaryButton
-                  label={authBusy ? 'Creating account...' : 'Create my account'}
-                  disabled={authBusy}
-                  onPress={registerAccount}
-                />
-                <Text style={styles.fineprint}>You can apply for your student ID after signing in.</Text>
-              </ScrollView>
-            )}
-
-            {welcomeScreen === 'verify' && (
-              <ScrollView ref={scrollRef} contentContainerStyle={styles.screenContent} keyboardShouldPersistTaps="handled">
-                <ScreenHeader eyebrow="EMAIL VERIFICATION" title="Verify your email" onBack={() => go('register')}>
-                  <View style={styles.headerSpacer} />
-                </ScreenHeader>
-                <Text style={styles.formIntro}>
-                  {pendingEmail
-                    ? `We sent a confirmation link to ${pendingEmail}. Open the link in your email, then tap the button below.`
-                    : 'We sent a confirmation link to your email. Open the link in your email, then tap the button below.'}
-                </Text>
-                {notice ? <Text style={styles.noteText}>{notice}</Text> : null}
-                {error ? <Text style={styles.formError}>{error}</Text> : null}
-                <PrimaryButton
-                  label={authBusy ? 'Checking...' : 'I confirmed my email'}
-                  disabled={authBusy}
-                  onPress={verifyAccount}
-                />
-                <Pressable onPress={resendVerificationEmail} disabled={authBusy} style={styles.linkButton}>
-                  <Text style={styles.linkButtonText}>Resend confirmation email</Text>
-                </Pressable>
-              </ScrollView>
-            )}
           </View>
         </SafeAreaView>
       </SafeAreaProvider>
@@ -1570,8 +1379,8 @@ export default function App() {
                     <Text style={styles.metaValue}>{application?.yearOfStudy || 'Not set'}</Text>
                   </View>
                   <View style={styles.metaRow}>
-                    <Text style={styles.metaLabel}>School email</Text>
-                    <Text numberOfLines={1} style={styles.metaValue}>{account.email}</Text>
+                    <Text style={styles.metaLabel}>Nickname</Text>
+                    <Text numberOfLines={1} style={styles.metaValue}>{account.name}</Text>
                   </View>
                   <View style={styles.metaRow}>
                     <Text style={styles.metaLabel}>Reminders</Text>
@@ -1583,9 +1392,6 @@ export default function App() {
                 {error ? <Text style={styles.formError}>{error}</Text> : null}
 
                 <PrimaryButton label="Sign out" ghost onPress={signOut} />
-                <Pressable onPress={resetAccount} style={styles.linkButton}>
-                  <Text style={styles.dangerLink}>Remove account from this device</Text>
-                </Pressable>
               </>
             )}
           </ScrollView>
