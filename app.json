@@ -1,11 +1,15 @@
 {
   "expo": {
     "name": "Visualr Students",
-    "slug": "visualr-students",
+    "slug": "vr20",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "platforms": ["ios", "android", "web"],
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.visualr.students"
@@ -15,6 +19,12 @@
     },
     "web": {
       "bundler": "metro"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "33f73074-22e4-4e40-a742-55c17559c9f6"
+      }
+    },
+    "owner": "essahzulu-hub"
   }
 }
