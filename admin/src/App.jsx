@@ -7,6 +7,7 @@ const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPAB
 
 const PHOTO_BUCKET = 'student-id-photos';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
 const STATUS_LABELS = {
   pending: 'Pending review',
@@ -87,7 +88,7 @@ function Login({ onDone }) {
           <div className="brandMark">V</div>
           <div>
             <div className="brandName">Visualr Admin</div>
-            <div className="brandTag">STUDENT ID REVIEW</div>
+            <div className="brandTag">SCHOOL ADMIN</div>
           </div>
         </div>
         <h1>Sign in</h1>
@@ -239,13 +240,33 @@ function ApplicationDetail({ app, onClose, onApprove, onReject, busy }) {
 }
 
 function Dashboard({ profile, onSignOut }) {
+  const [activeTab, setActiveTab] = useState('ids');
+
+  // ID review state
   const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingIds, setLoadingIds] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  // Students state
+  const [students, setStudents] = useState([]);
+  const [loadingStudents, setLoadingStudents] = useState(true);
+
+  // Timetable state
+  const [timetable, setTimetable] = useState([]);
+  const [loadingTimetable, setLoadingTimetable] = useState(true);
+  const [lessonBusy, setLessonBusy] = useState(false);
+  const [newLesson, setNewLesson] = useState({
+    day: 'Mon',
+    time: '08:00',
+    end: '08:45',
+    subject: '',
+    teacher: '',
+    room: '',
+  });
 
   const loadApplications = useCallback(async () => {
     setError('');
@@ -255,7 +276,7 @@ function Dashboard({ profile, onSignOut }) {
       .order('submitted_at', { ascending: false });
     if (loadError) {
       setError(loadError.message || 'Could not load applications.');
-      setLoading(false);
+      setLoadingIds(false);
       return;
     }
 
@@ -272,11 +293,41 @@ function Dashboard({ profile, onSignOut }) {
       }),
     );
     setRows(withPhotos);
-    setLoading(false);
+    setLoadingIds(false);
+  }, []);
+
+  const loadStudents = useCallback(async () => {
+    const { data, error: loadError } = await supabase
+      .from('profiles')
+      .select('id, full_name, role')
+      .eq('role', 'student')
+      .order('full_name');
+    if (loadError) {
+      setError(loadError.message || 'Could not load students.');
+    } else {
+      setStudents(data || []);
+    }
+    setLoadingStudents(false);
+  }, []);
+
+  const loadTimetable = useCallback(async () => {
+    const { data, error: loadError } = await supabase
+      .from('timetable')
+      .select('*')
+      .order('day')
+      .order('time');
+    if (loadError) {
+      setError(loadError.message || 'Could not load the timetable.');
+    } else {
+      setTimetable(data || []);
+    }
+    setLoadingTimetable(false);
   }, []);
 
   useEffect(() => {
     loadApplications();
+    loadStudents();
+    loadTimetable();
     const channel = supabase
       .channel('admin-id-applications')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'id_applications' }, () => {
@@ -286,9 +337,8 @@ function Dashboard({ profile, onSignOut }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [loadApplications]);
+  }, [loadApplications, loadStudents, loadTimetable]);
 
-  // The student app shows the newest application for each student, so do the same here.
   const latest = useMemo(() => {
     const seen = new Set();
     return rows.filter((row) => {
@@ -367,6 +417,58 @@ function Dashboard({ profile, onSignOut }) {
     }
   }
 
+  async function handleAddLesson(event) {
+    event.preventDefault();
+    if (!newLesson.subject.trim()) {
+      setError('Enter a subject for the lesson.');
+      return;
+    }
+    setLessonBusy(true);
+    setError('');
+    try {
+      const { error: insertError } = await supabase.from('timetable').insert({
+        day: newLesson.day,
+        time: newLesson.time,
+        end_time: newLesson.end,
+        subject: newLesson.subject.trim(),
+        teacher: newLesson.teacher.trim() || null,
+        room: newLesson.room.trim() || null,
+      });
+      if (insertError) throw insertError;
+      setNewLesson({ day: newLesson.day, time: newLesson.time, end: newLesson.end, subject: '', teacher: '', room: '' });
+      await loadTimetable();
+    } catch (addError) {
+      setError(addError.message || 'Could not add the lesson.');
+    } finally {
+      setLessonBusy(false);
+    }
+  }
+
+  async function handleDeleteLesson(id) {
+    setLessonBusy(true);
+    setError('');
+    try {
+      const { error: deleteError } = await supabase.from('timetable').delete().eq('id', id);
+      if (deleteError) throw deleteError;
+      await loadTimetable();
+    } catch (deleteError) {
+      setError(deleteError.message || 'Could not delete the lesson.');
+    } finally {
+      setLessonBusy(false);
+    }
+  }
+
+  const lessonsByDay = useMemo(() => {
+    const grouped = { Mon: [], Tue: [], Wed: [], Thu: [], Fri: [] };
+    for (const row of timetable) {
+      if (grouped[row.day]) grouped[row.day].push(row);
+    }
+    for (const day of DAYS) {
+      grouped[day].sort((a, b) => a.time.localeCompare(b.time));
+    }
+    return grouped;
+  }, [timetable]);
+
   return (
     <div className="page">
       <header className="topbar">
@@ -374,7 +476,7 @@ function Dashboard({ profile, onSignOut }) {
           <div className="brandMark">V</div>
           <div>
             <div className="brandName">Visualr Admin</div>
-            <div className="brandTag">STUDENT ID REVIEW</div>
+            <div className="brandTag">SCHOOL ADMIN</div>
           </div>
         </div>
         <div className="topActions">
@@ -386,86 +488,229 @@ function Dashboard({ profile, onSignOut }) {
       </header>
 
       <main className="content">
-        <div className="stats">
-          <button className={`stat ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>
-            <span>All students</span>
-            <strong>{counts.all}</strong>
+        <div className="tabs">
+          <button className={`tab ${activeTab === 'ids' ? 'active' : ''}`} onClick={() => setActiveTab('ids')}>
+            ID review
           </button>
-          <button className={`stat ${filter === 'pending' ? 'active' : ''}`} onClick={() => setFilter('pending')}>
-            <span>Pending review</span>
-            <strong>{counts.pending}</strong>
+          <button className={`tab ${activeTab === 'students' ? 'active' : ''}`} onClick={() => setActiveTab('students')}>
+            Students
           </button>
-          <button className={`stat ${filter === 'approved' ? 'active' : ''}`} onClick={() => setFilter('approved')}>
-            <span>Approved</span>
-            <strong>{counts.approved}</strong>
-          </button>
-          <button className={`stat ${filter === 'rejected' ? 'active' : ''}`} onClick={() => setFilter('rejected')}>
-            <span>Needs changes</span>
-            <strong>{counts.rejected}</strong>
-          </button>
-        </div>
-
-        <div className="toolbar">
-          <input
-            className="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search name, student number or application"
-          />
-          <button className="ghostBtn" onClick={loadApplications}>
-            Refresh
+          <button className={`tab ${activeTab === 'timetable' ? 'active' : ''}`} onClick={() => setActiveTab('timetable')}>
+            Timetable
           </button>
         </div>
 
         {error ? (
           <div className="errorBox">
             {error}
-            <div className="hint">If this is a permission error, run admin/supabase/admin-policies.sql in Supabase.</div>
+            <div className="hint">If this is a permission error, run admin/supabase/timetable-and-students.sql in Supabase.</div>
           </div>
         ) : null}
 
-        {loading ? (
-          <div className="empty">Loading applications...</div>
-        ) : visible.length === 0 ? (
-          <div className="empty">{latest.length === 0 ? 'No ID applications yet.' : 'No applications match this view.'}</div>
-        ) : (
-          <div className="tableWrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Student</th>
-                  <th>Student number</th>
-                  <th>Year</th>
-                  <th>Submitted</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((app) => (
-                  <tr key={app.id} onClick={() => setSelectedId(app.id)}>
-                    <td>
-                      <div className="studentCell">
-                        <div className="thumb">
-                          {app.photoUrl ? <img src={app.photoUrl} alt="" /> : initials(app.full_name)}
-                        </div>
-                        <div>
-                          <div className="name">{app.full_name}</div>
-                          <div className="sub">{applicationNo(app.id)}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="mono">{app.student_number || '—'}</td>
-                    <td>{app.year_of_study || '—'}</td>
-                    <td>{formatDate(app.submitted_at)}</td>
-                    <td>
-                      <span className={`statusPill ${app.status}`}>{STATUS_LABELS[app.status] || app.status}</span>
-                    </td>
+        {activeTab === 'ids' ? (
+          <>
+            <div className="stats">
+              <button className={`stat ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>
+                <span>All students</span>
+                <strong>{counts.all}</strong>
+              </button>
+              <button className={`stat ${filter === 'pending' ? 'active' : ''}`} onClick={() => setFilter('pending')}>
+                <span>Pending review</span>
+                <strong>{counts.pending}</strong>
+              </button>
+              <button className={`stat ${filter === 'approved' ? 'active' : ''}`} onClick={() => setFilter('approved')}>
+                <span>Approved</span>
+                <strong>{counts.approved}</strong>
+              </button>
+              <button className={`stat ${filter === 'rejected' ? 'active' : ''}`} onClick={() => setFilter('rejected')}>
+                <span>Needs changes</span>
+                <strong>{counts.rejected}</strong>
+              </button>
+            </div>
+
+            <div className="toolbar">
+              <input
+                className="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search name, student number or application"
+              />
+              <button className="ghostBtn" onClick={loadApplications}>
+                Refresh
+              </button>
+            </div>
+
+            {loadingIds ? (
+              <div className="empty">Loading applications...</div>
+            ) : visible.length === 0 ? (
+              <div className="empty">{latest.length === 0 ? 'No ID applications yet.' : 'No applications match this view.'}</div>
+            ) : (
+              <div className="tableWrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Student</th>
+                      <th>Student number</th>
+                      <th>Year</th>
+                      <th>Submitted</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visible.map((app) => (
+                      <tr key={app.id} onClick={() => setSelectedId(app.id)}>
+                        <td>
+                          <div className="studentCell">
+                            <div className="thumb">
+                              {app.photoUrl ? <img src={app.photoUrl} alt="" /> : initials(app.full_name)}
+                            </div>
+                            <div>
+                              <div className="name">{app.full_name}</div>
+                              <div className="sub">{applicationNo(app.id)}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="mono">{app.student_number || '—'}</td>
+                        <td>{app.year_of_study || '—'}</td>
+                        <td>{formatDate(app.submitted_at)}</td>
+                        <td>
+                          <span className={`statusPill ${app.status}`}>{STATUS_LABELS[app.status] || app.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : null}
+
+        {activeTab === 'students' ? (
+          loadingStudents ? (
+            <div className="empty">Loading students...</div>
+          ) : students.length === 0 ? (
+            <div className="empty">No student accounts yet.</div>
+          ) : (
+            <div className="tableWrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Account ID</th>
                   </tr>
+                </thead>
+                <tbody>
+                  {students.map((student) => (
+                    <tr key={student.id}>
+                      <td>
+                        <div className="studentCell">
+                          <div className="thumb">{initials(student.full_name)}</div>
+                          <div className="name">{student.full_name || 'Unnamed student'}</div>
+                        </div>
+                      </td>
+                      <td className="mono">{student.id}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : null}
+
+        {activeTab === 'timetable' ? (
+          <>
+            <form className="lessonForm" onSubmit={handleAddLesson}>
+              <select
+                value={newLesson.day}
+                onChange={(event) => setNewLesson({ ...newLesson, day: event.target.value })}
+              >
+                {DAYS.map((day) => (
+                  <option key={day} value={day}>
+                    {day}
+                  </option>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+              </select>
+              <input
+                type="time"
+                value={newLesson.time}
+                onChange={(event) => setNewLesson({ ...newLesson, time: event.target.value })}
+              />
+              <input
+                type="time"
+                value={newLesson.end}
+                onChange={(event) => setNewLesson({ ...newLesson, end: event.target.value })}
+              />
+              <input
+                placeholder="Subject"
+                value={newLesson.subject}
+                onChange={(event) => setNewLesson({ ...newLesson, subject: event.target.value })}
+              />
+              <input
+                placeholder="Teacher"
+                value={newLesson.teacher}
+                onChange={(event) => setNewLesson({ ...newLesson, teacher: event.target.value })}
+              />
+              <input
+                placeholder="Room"
+                value={newLesson.room}
+                onChange={(event) => setNewLesson({ ...newLesson, room: event.target.value })}
+              />
+              <button className="primaryBtn" type="submit" disabled={lessonBusy}>
+                {lessonBusy ? 'Saving...' : 'Add lesson'}
+              </button>
+            </form>
+
+            {loadingTimetable ? (
+              <div className="empty">Loading timetable...</div>
+            ) : timetable.length === 0 ? (
+              <div className="empty">No lessons yet. Add one above.</div>
+            ) : (
+              DAYS.map((day) => (
+                <div className="dayBlock" key={day}>
+                  <h3>{day}</h3>
+                  {lessonsByDay[day].length === 0 ? (
+                    <p className="muted">No lessons.</p>
+                  ) : (
+                    <div className="tableWrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th>Subject</th>
+                            <th>Teacher</th>
+                            <th>Room</th>
+                            <th></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {lessonsByDay[day].map((lesson) => (
+                            <tr key={lesson.id}>
+                              <td className="mono">
+                                {lesson.time} – {lesson.end_time}
+                              </td>
+                              <td>{lesson.subject}</td>
+                              <td>{lesson.teacher || '—'}</td>
+                              <td>{lesson.room || '—'}</td>
+                              <td>
+                                <button
+                                  className="ghostBtn small"
+                                  disabled={lessonBusy}
+                                  onClick={() => handleDeleteLesson(lesson.id)}
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </>
+        ) : null}
       </main>
 
       {selected ? (
@@ -526,7 +771,6 @@ export default function App() {
       if (event === 'SIGNED_OUT') {
         setProfile(null);
       } else if (session) {
-        // Defer Supabase queries until after the auth callback returns.
         setTimeout(() => check(session), 0);
       }
     });

@@ -30,39 +30,6 @@ const PHOTO_BUCKET = 'student-id-photos';
 const dayKeys = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-const week = {
-  Mon: [
-    { time: '08:00', end: '08:45', subject: 'Mathematics', teacher: 'Ms. Owusu', room: 'Room 204' },
-    { time: '09:00', end: '09:45', subject: 'English', teacher: 'Mr. Adjei', room: 'Room 112' },
-    { time: '10:30', end: '11:15', subject: 'Biology', teacher: 'Dr. Mensah', room: 'Lab 2' },
-    { time: '12:00', end: '12:45', subject: 'History', teacher: 'Mrs. Boateng', room: 'Room 118' },
-  ],
-  Tue: [
-    { time: '08:00', end: '08:45', subject: 'Computer Science', teacher: 'Mr. Tetteh', room: 'ICT Lab' },
-    { time: '09:00', end: '09:45', subject: 'Mathematics', teacher: 'Ms. Owusu', room: 'Room 204' },
-    { time: '10:30', end: '11:15', subject: 'Art & Design', teacher: 'Ms. Arthur', room: 'Studio 1' },
-    { time: '12:00', end: '12:45', subject: 'Physics', teacher: 'Mr. Danso', room: 'Lab 1' },
-  ],
-  Wed: [
-    { time: '08:00', end: '08:45', subject: 'English', teacher: 'Mr. Adjei', room: 'Room 112' },
-    { time: '09:00', end: '09:45', subject: 'Biology', teacher: 'Dr. Mensah', room: 'Lab 2' },
-    { time: '10:30', end: '11:15', subject: 'Mathematics', teacher: 'Ms. Owusu', room: 'Room 204' },
-    { time: '12:00', end: '12:45', subject: 'Music', teacher: 'Mr. Kusi', room: 'Hall B' },
-  ],
-  Thu: [
-    { time: '08:00', end: '08:45', subject: 'Physics', teacher: 'Mr. Danso', room: 'Lab 1' },
-    { time: '09:00', end: '09:45', subject: 'History', teacher: 'Mrs. Boateng', room: 'Room 118' },
-    { time: '10:30', end: '11:15', subject: 'Computer Science', teacher: 'Mr. Tetteh', room: 'ICT Lab' },
-    { time: '12:00', end: '12:45', subject: 'English', teacher: 'Mr. Adjei', room: 'Room 112' },
-  ],
-  Fri: [
-    { time: '08:00', end: '08:45', subject: 'Mathematics', teacher: 'Ms. Owusu', room: 'Room 204' },
-    { time: '09:00', end: '09:45', subject: 'Art & Design', teacher: 'Ms. Arthur', room: 'Studio 1' },
-    { time: '10:30', end: '11:15', subject: 'Biology', teacher: 'Dr. Mensah', room: 'Lab 2' },
-    { time: '12:00', end: '12:45', subject: 'Assembly', teacher: 'School office', room: 'Main hall' },
-  ],
-};
-
 const updates = [
   {
     id: 'u1',
@@ -193,26 +160,6 @@ function formatDate(value) {
   return new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(value));
 }
 
-function getNextClass() {
-  const now = new Date();
-  for (let offset = 0; offset < 8; offset += 1) {
-    const date = new Date(now);
-    date.setDate(now.getDate() + offset);
-    const key = weekdayNames[date.getDay()];
-    const lessons = week[key];
-    if (!lessons) continue;
-    for (const lesson of lessons) {
-      const [hours, minutes] = lesson.time.split(':').map(Number);
-      const start = new Date(date);
-      start.setHours(hours, minutes, 0, 0);
-      if (start > now) {
-        const minutesAway = Math.round((start - now) / 60000);
-        return { ...lesson, day: key, isToday: offset === 0, minutesAway };
-      }
-    }
-  }
-  return null;
-}
 
 function Icon({ name, size = 18, color = C.ink }) {
   return <Ionicons name={name} size={size} color={color} />;
@@ -374,6 +321,7 @@ function TabBar({ screen, unreadCount, onNavigate }) {
 export default function App() {
   const [ready, setReady] = useState(false);
   const [account, setAccount] = useState(null);
+  const [week, setWeek] = useState({ Mon: [], Tue: [], Wed: [], Thu: [], Fri: [] });
   const [application, setApplication] = useState(null);
   const [remindersOn, setRemindersOn] = useState(true);
   const [readUpdates, setReadUpdates] = useState(['u3']);
@@ -398,6 +346,31 @@ export default function App() {
   });
   const [updateFilter, setUpdateFilter] = useState('All');
   const scrollRef = useRef(null);
+
+  async function loadTimetable(client) {
+    try {
+      const { data, error: timetableError } = await client
+        .from('timetable')
+        .select('*')
+        .order('time');
+      if (timetableError) throw timetableError;
+      const grouped = { Mon: [], Tue: [], Wed: [], Thu: [], Fri: [] };
+      for (const row of data || []) {
+        const lesson = {
+          time: row.time,
+          end: row.end_time,
+          subject: row.subject,
+          teacher: row.teacher || '',
+          room: row.room || '',
+        };
+        if (grouped[row.day]) grouped[row.day].push(lesson);
+      }
+      for (const day of dayKeys) grouped[day].sort((a, b) => a.time.localeCompare(b.time));
+      setWeek(grouped);
+    } catch (timetableError) {
+      setError(timetableError.message || 'Could not load the timetable.');
+    }
+  }
 
   async function loadSignedInUser(user) {
     const supabase = getSupabaseClient();
@@ -446,6 +419,7 @@ export default function App() {
       status: 'active',
       createdAt: user.created_at,
     });
+    await loadTimetable(supabase);
     setApplication(mapApplication(row, photo));
     setRemindersOn(preferences.reminders !== false);
     setReadUpdates(Array.isArray(preferences.readUpdates) ? preferences.readUpdates : ['u3']);
@@ -496,7 +470,26 @@ export default function App() {
     ).catch((storageError) => setError(storageError.message || 'Could not save your preferences.'));
   }, [ready, account, remindersOn, readUpdates]);
 
-  const nextClass = useMemo(() => getNextClass(), []);
+  const nextClass = useMemo(() => {
+    const now = new Date();
+    for (let offset = 0; offset < 8; offset += 1) {
+      const date = new Date(now);
+      date.setDate(now.getDate() + offset);
+      const key = weekdayNames[date.getDay()];
+      const lessons = week[key];
+      if (!lessons) continue;
+      for (const lesson of lessons) {
+        const [hours, minutes] = lesson.time.split(':').map(Number);
+        const start = new Date(date);
+        start.setHours(hours, minutes, 0, 0);
+        if (start > now) {
+          const minutesAway = Math.round((start - now) / 60000);
+          return { ...lesson, day: key, isToday: offset === 0, minutesAway };
+        }
+      }
+    }
+    return null;
+  }, [week]);
   const todayKey = weekdayNames[new Date().getDay()];
   const todayClasses = week[todayKey] || [];
   const unreadCount = updates.filter((update) => !readUpdates.includes(update.id)).length;
