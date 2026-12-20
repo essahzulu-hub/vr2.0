@@ -8,7 +8,8 @@
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://mitgqmcxkqcuhnwrdjkb.supabase.co",
         "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_7_FDXWwgN1GfvYa0E94w2g_R_0T0awu"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "android": {
@@ -17,7 +18,8 @@
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://mitgqmcxkqcuhnwrdjkb.supabase.co",
         "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_7_FDXWwgN1GfvYa0E94w2g_R_0T0awu"
-      }
+      },
+      "channel": "production"
     }
   }
 }

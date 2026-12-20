@@ -25,6 +25,12 @@
         "projectId": "33f73074-22e4-4e40-a742-55c17559c9f6"
       }
     },
-    "owner": "essahzulu-hub"
+    "owner": "essahzulu-hub",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/33f73074-22e4-4e40-a742-55c17559c9f6"
+    }
   }
 }
