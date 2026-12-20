@@ -241,4 +241,5 @@ tbody tr:hover { background: #fbfaff; }
   .topbar { padding: 12px 16px; }
   table { min-width: 640px; }
   .tableWrap { overflow-x: auto; }
+  .lessonForm { grid-template-columns: 1fr 1fr; }
 }

@@ -503,7 +503,7 @@ function Dashboard({ profile, onSignOut }) {
         {error ? (
           <div className="errorBox">
             {error}
-            <div className="hint">If this is a permission error, run admin/supabase/timetable-and-students.sql in Supabase.</div>
+            <div className="hint">If this is a database error, run admin/supabase/fix-application-review-constraint.sql in Supabase.</div>
           </div>
         ) : null}
 

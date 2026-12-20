@@ -372,6 +372,29 @@ export default function App() {
     }
   }
 
+  async function loadApplication(supabase, userId) {
+    const { data: row, error: applicationError } = await supabase
+      .from('id_applications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('submitted_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (applicationError) throw applicationError;
+
+    let photo = '';
+    if (row?.photo_path) {
+      const { data: photoData, error: photoError } = await supabase.storage
+        .from(PHOTO_BUCKET)
+        .createSignedUrl(row.photo_path, 60 * 60);
+      if (photoError) throw photoError;
+      photo = photoData.signedUrl;
+    }
+
+    setApplication(mapApplication(row, photo));
+  }
+
   async function loadSignedInUser(user) {
     const supabase = getSupabaseClient();
     const { data: profile, error: profileError } = await supabase
@@ -390,25 +413,6 @@ export default function App() {
       throw new Error('This account is not a student account.');
     }
 
-    const { data: row, error: applicationError } = await supabase
-      .from('id_applications')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('submitted_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (applicationError) throw applicationError;
-
-    let photo = '';
-    if (row?.photo_path) {
-      const { data: photoData, error: photoError } = await supabase.storage
-        .from(PHOTO_BUCKET)
-        .createSignedUrl(row.photo_path, 60 * 60);
-      if (photoError) throw photoError;
-      photo = photoData.signedUrl;
-    }
-
     const savedPreferences = await AsyncStorage.getItem(`${PREFERENCES_KEY}:${user.id}`);
     const preferences = savedPreferences ? JSON.parse(savedPreferences) : {};
 
@@ -420,7 +424,7 @@ export default function App() {
       createdAt: user.created_at,
     });
     await loadTimetable(supabase);
-    setApplication(mapApplication(row, photo));
+    await loadApplication(supabase, user.id);
     setRemindersOn(preferences.reminders !== false);
     setReadUpdates(Array.isArray(preferences.readUpdates) ? preferences.readUpdates : ['u3']);
     setScreen('home');
@@ -461,6 +465,24 @@ export default function App() {
       subscription?.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!account) return;
+    const supabase = getSupabaseClient();
+    const userId = account.id;
+    const channel = supabase
+      .channel(`student-live-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'id_applications', filter: `user_id=eq.${userId}` }, () => {
+        loadApplication(supabase, userId).catch((loadError) => setError(loadError.message || 'Could not refresh your ID.'));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'timetable' }, () => {
+        loadTimetable(supabase).catch((loadError) => setError(loadError.message || 'Could not refresh the timetable.'));
+      })
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [account]);
 
   useEffect(() => {
     if (!ready || !account) return;
