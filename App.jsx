@@ -113,8 +113,9 @@ function randomCode(length) {
   return out;
 }
 
-function initials(name = '') {
-  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase();
+function initials(name) {
+  const safe = name ? String(name).trim() : '';
+  return safe.split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase();
 }
 
 function mapApplication(row, photo = '') {
@@ -385,11 +386,14 @@ export default function App() {
 
     let photo = '';
     if (row?.photo_path) {
-      const { data: photoData, error: photoError } = await supabase.storage
-        .from(PHOTO_BUCKET)
-        .createSignedUrl(row.photo_path, 60 * 60);
-      if (photoError) throw photoError;
-      photo = photoData.signedUrl;
+      try {
+        const { data: photoData, error: photoError } = await supabase.storage
+          .from(PHOTO_BUCKET)
+          .createSignedUrl(row.photo_path, 60 * 60);
+        if (!photoError && photoData?.signedUrl) photo = photoData.signedUrl;
+      } catch (photoError) {
+        // Keep the application data even if the photo URL cannot be refreshed.
+      }
     }
 
     setApplication(mapApplication(row, photo));
@@ -418,7 +422,7 @@ export default function App() {
 
     setAccount({
       id: user.id,
-      name: profile.full_name,
+      name: profile.full_name || 'Student',
       email: user.email || '',
       status: 'active',
       createdAt: user.created_at,
@@ -798,7 +802,7 @@ export default function App() {
     );
   }
 
-  const firstName = account.name.split(/\s+/)[0];
+  const firstName = (account?.name || 'Student').split(/\s+/)[0];
 
   return (
     <SafeAreaProvider>
@@ -1293,10 +1297,8 @@ export default function App() {
                       <Text style={styles.reviewDemoLabel}>School office review</Text>
                       <Text style={styles.reviewDemoText}>
                         This application stays pending until an administrator checks the student number against your
-                        school record and approves it. The admin app is not connected to this preview, so approval never
-                        arrives on its own.
+                        school record and approves it. Your ID appears here automatically once it is approved.
                       </Text>
-                      <PrimaryButton ghost label="Preview approved ID (demo)" onPress={previewApprovedId} />
                     </View>
                   </>
                 )}
@@ -1381,10 +1383,7 @@ export default function App() {
                       </View>
                     </View>
 
-                    <Text style={styles.fineprint}>Demo only — this ID was rendered locally, not issued by the school office.</Text>
-                    <Pressable onPress={returnToPending} style={styles.linkButton}>
-                      <Text style={styles.linkButtonText}>Back to pending review</Text>
-                    </Pressable>
+                    <Text style={styles.fineprint}>Your ID is issued by the school office after approval.</Text>
                   </>
                 )}
 
